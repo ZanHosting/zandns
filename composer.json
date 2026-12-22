@@ -1,0 +1,32 @@
+{
+  "name": "zanhosting/zandns",
+  "description": "Direct DNS resolver for PHP: A, AAAA, MX, TXT, PTR and authoritative lookups.",
+  "homepage": "https://zanhosting.com/",
+  "type": "library",
+  "license": "Apache-2.0",
+  "authors": [
+    {
+      "name": "ZanHosting Corporation",
+      "homepage": "https://zanhosting.com/"
+    }
+  ],
+  "require": {
+    "php": ">=8.5",
+    "ext-filter": "*",
+    "ext-hash": "*",
+    "zanhosting/zancache": "^0.1"
+  },
+  "autoload": {
+    "psr-4": {
+      "ZanHosting\\ZanDns\\": ""
+    }
+  },
+  "extra": {
+    "branch-alias": {
+      "dev-main": "0.1.x-dev"
+    }
+  },
+  "config": {
+    "sort-packages": true
+  }
+}
