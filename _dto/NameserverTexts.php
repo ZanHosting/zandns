@@ -7,15 +7,14 @@ namespace ZanHosting\ZanDns\_dto;
 use function in_array;
 
 /**
- * The TXT records each of a name's zone's nameservers holds at the name,
- * each asked directly, the ones that did not answer named apart, or why
- * none could be asked.
+ * TXT records retrieved directly from each authoritative nameserver for a
+ * zone, tracking unresponsive nameservers separately (or why none could be queried).
  */
 final readonly class NameserverTexts
 {
     /**
-     * @param array<string, list<string>> $textsByNameserver Each nameserver that answered, by its name: the texts it holds, each record's strings joined.
-     * @param list<string> $unanswered The nameservers that did not answer in time, or could not be reached.
+     * @param array<string, list<string>> $textsByNameserver Map of responding nameserver name to its joined TXT record strings.
+     * @param list<string> $unanswered Nameservers that timed out or could not be reached.
      */
     private function __construct(
         public array $textsByNameserver,
@@ -43,7 +42,7 @@ final readonly class NameserverTexts
         return new self(textsByNameserver: [], unanswered: [], failure: $failure);
     }
 
-    /** Whether every nameserver answered and each holds `$text`. */
+    /** Returns true if every nameserver responded and all of them contain `$text`. */
     public function heldByEvery(string $text): bool
     {
         if (
@@ -61,7 +60,7 @@ final readonly class NameserverTexts
         return true;
     }
 
-    /** Whether at least one nameserver answered and none of those that did holds `$text`. */
+    /** Returns true if at least one nameserver responded and none of them contain `$text`. */
     public function heldByNone(string $text): bool
     {
         if ($this->textsByNameserver === []) {

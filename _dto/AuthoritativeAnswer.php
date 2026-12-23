@@ -5,10 +5,8 @@ declare(strict_types=1);
 namespace ZanHosting\ZanDns\_dto;
 
 /**
- * What a hostname's own authoritative nameserver says of it, asked
- * directly so no cache stands between: the name its CNAME points to, or
- * the A addresses it has of its own, or why it could not be asked (in
- * time).
+ * Authoritative nameserver response for a hostname queried directly without
+ * caching: its CNAME target, its A records, or the reason the query failed.
  */
 final readonly class AuthoritativeAnswer
 {
@@ -30,13 +28,13 @@ final readonly class AuthoritativeAnswer
         return new self(cname: null, ipv4: [], failure: $failure);
     }
 
-    /** Whether a nameserver answered at all; a failed answer says nothing of the name. */
+    /** Returns true if a nameserver responded; failures do not imply the name has no records. */
     public function nameserverAnswered(): bool
     {
         return $this->failure === null;
     }
 
-    /** Whether the server knows the name at all: a CNAME or an address. */
+    /** Returns true if the server returned either a CNAME or at least one A record. */
     public function hasRecords(): bool
     {
         return $this->cname !== null || $this->ipv4 !== [];

@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace ZanHosting\ZanDns\_dto;
 
 /**
- * The TXT records a name's own authoritative nameserver holds for it,
- * asked directly so no cache stands between, or why it could not be
- * asked (in time).
+ * TXT records returned directly by a name's authoritative nameserver without
+ * caching, or the reason the query failed.
  */
 final readonly class AuthoritativeTexts
 {
@@ -28,7 +27,7 @@ final readonly class AuthoritativeTexts
         return new self(texts: [], failure: $failure);
     }
 
-    /** Whether a nameserver answered at all; a failed answer says nothing of the name. */
+    /** Returns true if a nameserver responded; failures do not imply the name has no TXT records. */
     public function nameserverAnswered(): bool
     {
         return $this->failure === null;

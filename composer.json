@@ -1,6 +1,6 @@
 {
   "name": "zanhosting/zandns",
-  "description": "Direct DNS resolver for PHP: A, AAAA, MX, TXT, PTR and authoritative lookups.",
+  "description": "Direct DNS resolver for PHP supporting A, AAAA, MX, TXT, PTR, and authoritative lookups.",
   "homepage": "https://zanhosting.com/",
   "type": "library",
   "license": "Apache-2.0",

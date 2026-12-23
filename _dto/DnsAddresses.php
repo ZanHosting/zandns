@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace ZanHosting\ZanDns\_dto;
 
 /**
- * What a hostname resolves to: its A and AAAA addresses and how long the
- * answer may be kept, or why there is none.
+ * Resolved A and AAAA addresses for a hostname along with their cache TTL, or
+ * the reason resolution failed.
  */
 final readonly class DnsAddresses
 {

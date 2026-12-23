@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace ZanHosting\ZanDns\_enum;
 
-/** Whether a domain takes mail, by its MX records. */
+/** Indicates whether a domain accepts mail according to its MX records. */
 enum MailAcceptance: int
 {
-    /** It names at least one mail server. */
+    /** Lists at least one mail server. */
     case ACCEPTS = 1;
 
-    /** It names none, or only the null MX (RFC 7505) that says it takes no mail. */
+    /** Has no MX records, or only the null MX record (RFC 7505) indicating it does not accept mail. */
     case REFUSES = 2;
 
-    /** Its MX records could not be read just now. */
+    /** MX records could not be queried at this time. */
     case UNKNOWN = 3;
 }
