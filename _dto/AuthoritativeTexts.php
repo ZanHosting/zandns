@@ -16,12 +16,17 @@ final readonly class AuthoritativeTexts
         public ?string $failure,
     ) {}
 
-    /** @param list<string> $texts */
+    /**
+     * @param list<string> $texts
+     *
+     * @internal
+     */
     public static function answered(array $texts): self
     {
         return new self(texts: $texts, failure: null);
     }
 
+    /** @internal */
     public static function failed(string $failure): self
     {
         return new self(texts: [], failure: $failure);

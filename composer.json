@@ -14,18 +14,15 @@
     "php": ">=8.5",
     "ext-filter": "*",
     "ext-hash": "*",
-    "zanhosting/zancache": "^0.1"
+    "zanhosting/zancache": "self.version"
   },
   "autoload": {
     "psr-4": {
       "ZanHosting\\ZanDns\\": ""
     }
   },
-  "extra": {
-    "branch-alias": {
-      "dev-main": "0.1.x-dev"
-    }
-  },
+  "minimum-stability": "dev",
+  "prefer-stable": true,
   "config": {
     "sort-packages": true
   }

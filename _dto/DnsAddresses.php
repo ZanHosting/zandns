@@ -17,12 +17,17 @@ final readonly class DnsAddresses
         public ?string $failure,
     ) {}
 
-    /** @param list<DnsAddress> $addresses */
+    /**
+     * @param list<DnsAddress> $addresses
+     *
+     * @internal
+     */
     public static function found(array $addresses, int $ttl): self
     {
         return new self(addresses: $addresses, ttl: $ttl, failure: null);
     }
 
+    /** @internal */
     public static function failed(string $failure): self
     {
         return new self(addresses: [], ttl: 0, failure: $failure);

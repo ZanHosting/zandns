@@ -17,12 +17,17 @@ final readonly class AuthoritativeAnswer
         public ?string $failure,
     ) {}
 
-    /** @param list<string> $ipv4 */
+    /**
+     * @param list<string> $ipv4
+     *
+     * @internal
+     */
     public static function answered(?string $cname, array $ipv4): self
     {
         return new self(cname: $cname, ipv4: $ipv4, failure: null);
     }
 
+    /** @internal */
     public static function failed(string $failure): self
     {
         return new self(cname: null, ipv4: [], failure: $failure);

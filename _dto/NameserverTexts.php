@@ -25,6 +25,8 @@ final readonly class NameserverTexts
     /**
      * @param array<string, list<string>> $textsByNameserver
      * @param list<string> $unanswered
+     *
+     * @internal
      */
     public static function answered(
         array $textsByNameserver,
@@ -37,6 +39,7 @@ final readonly class NameserverTexts
         );
     }
 
+    /** @internal */
     public static function failed(string $failure): self
     {
         return new self(textsByNameserver: [], unanswered: [], failure: $failure);

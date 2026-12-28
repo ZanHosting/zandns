@@ -17,7 +17,6 @@ use function array_slice;
 use function bin2hex;
 use function chr;
 use function count;
-use function dns_get_record;
 use function explode;
 use function fclose;
 use function file;
@@ -47,25 +46,21 @@ use function strrev;
 use function strtolower;
 use function substr;
 use function unpack;
-use const DNS_A;
-use const DNS_AAAA;
-use const DNS_MX;
-use const DNS_NS;
 use const FILE_IGNORE_NEW_LINES;
 use const FILTER_VALIDATE_IP;
 
 /**
  * DNS lookup helpers: resolves host addresses, reverse PTR names, direct
- * authoritative answers (CNAME, A, and TXT), and domain mail acceptance (MX).
- * Mail acceptance results are cached per domain (bounded by record TTL, with
- * brief caching for failures) in the provided cache or ZanCacheDetector's
- * default. Failed lookups are returned as data, so dns_get_record() warnings
- * are silenced—SERVFAIL and timeouts are expected outcomes for arbitrary
- * external domains and should not be logged as PHP errors.
+ * authoritative answers (CNAME, A, and TXT), and domain mail acceptance (MX,
+ * or the address of a domain without one).
+ * Mail acceptance results are cached per domain (bounded by record TTL, five
+ * minutes for a domain with no record at all, briefer for failures) in the
+ * provided cache or ZanCacheDetector's default. Every lookup has a deadline. Failed lookups are returned as data:
+ * SERVFAIL and timeouts are expected outcomes for arbitrary external domains.
  */
 final class ZanDns
 {
-    private const string MAIL_CACHE_PREFIX = 'zandns:mail:v1:';
+    private const string MAIL_CACHE_PREFIX = 'zandns:mail:v2:';
 
     /** Maximum TTL for cached mail acceptance results, regardless of record TTL. */
     private const int LONGEST_MAIL_SECONDS = 86_400;
@@ -76,15 +71,26 @@ final class ZanDns
     /** Cache TTL for failed mail lookups. */
     private const int FAILED_MAIL_SECONDS = 60;
 
+    /**
+     * Time mail() has for its questions, all resolvers together: MX, and for a
+     * domain without one also A, then AAAA. A question that runs out leaves
+     * the answer unknown.
+     */
+    private const float MAIL_ANSWER_SECONDS = 1.0;
+
     /** Maximum TTL for cached address lookups. */
     private const int LONGEST_ADDRESS_SECONDS = 300;
 
     /** DNS wire record types and Internet class (RFC 1035). */
     private const int TYPE_A = 1;
 
+    private const int TYPE_NS = 2;
+
     private const int TYPE_CNAME = 5;
 
     private const int TYPE_PTR = 12;
+
+    private const int TYPE_MX = 15;
 
     private const int TYPE_TXT = 16;
 
@@ -115,6 +121,9 @@ final class ZanDns
 
     /** Maximum compression pointers followed per name to prevent infinite loops. */
     private const int MOST_NAME_JUMPS = 16;
+
+    /** Maximum bytes of a name in wire format, its final zero included (RFC 1035 section 2.3.4). */
+    private const int MOST_NAME_BYTES = 255;
 
     /** DNS header flag requesting recursive resolution (RD, RFC 1035 §4.1.1). */
     private const int RECURSION_DESIRED = 0x0100;
@@ -241,6 +250,7 @@ final class ZanDns
             $serverAddress = $secondsLeft > 0
                 ? self::firstIpv4(
                     hostname: $nameserver,
+                    answerBy: $answerBy,
                 )
                 : null;
             $records = $serverAddress === null
@@ -300,7 +310,7 @@ final class ZanDns
             if (microtime(as_float: true) >= $answerBy) {
                 break;
             }
-            $serverAddress = self::firstIpv4(hostname: $nameserver);
+            $serverAddress = self::firstIpv4(hostname: $nameserver, answerBy: $answerBy);
             $secondsLeft = $answerBy - microtime(as_float: true);
             if ($serverAddress === null || $secondsLeft <= 0) {
                 continue;
@@ -359,21 +369,21 @@ final class ZanDns
                     offset: $step,
                 ),
             );
-            $records = @dns_get_record(hostname: $zone, type: DNS_NS);
+            $records = self::askResolver(
+                name: $zone,
+                type: self::TYPE_NS,
+                // One name that does not answer leaves the rest of the time to the others.
+                answerBy: min($answerBy, microtime(as_float: true) + self::ASK_SECONDS),
+            );
             $nameservers = [];
-            foreach (is_array(value: $records) ? $records : [] as $record) {
-                $owner = $record['host'] ?? null;
-                $target = $record['target'] ?? null;
-                $isZones =
-                    ($record['type'] ?? null) === 'NS'
-                    && is_string(
-                        value: $owner,
-                    )
-                    && strtolower(
-                        string: rtrim(string: $owner, characters: '.'),
-                    ) === $zone;
-                if ($isZones && is_string(value: $target) && $target !== '') {
-                    $nameservers[] = rtrim(string: $target, characters: '.');
+            foreach ($records ?? [] as $record) {
+                if (
+                    $record->type === self::TYPE_NS
+                    && $record->owner === $zone
+                    && $record->target !== null
+                    && $record->target !== ''
+                ) {
+                    $nameservers[] = $record->target;
                 }
             }
             if ($nameservers !== []) {
@@ -383,13 +393,16 @@ final class ZanDns
         return [];
     }
 
-    private static function firstIpv4(string $hostname): ?string
+    private static function firstIpv4(string $hostname, float $answerBy): ?string
     {
-        $records = @dns_get_record(hostname: $hostname, type: DNS_A);
-        foreach (is_array(value: $records) ? $records : [] as $record) {
-            $address = $record['ip'] ?? null;
-            if (is_string(value: $address)) {
-                return $address;
+        $records = self::askResolver(
+            name: rtrim(string: strtolower(string: $hostname), characters: '.'),
+            type: self::TYPE_A,
+            answerBy: min($answerBy, microtime(as_float: true) + self::ASK_SECONDS),
+        );
+        foreach ($records ?? [] as $record) {
+            if ($record->type === self::TYPE_A && strlen(string: $record->data) === 4) {
+                return (string)inet_ntop(ip: $record->data);
             }
         }
         return null;
@@ -646,20 +659,24 @@ final class ZanDns
             if (strlen(string: $data) !== $fields['length']) {
                 return null;
             }
-            $namesTarget =
-                $fields['type'] === self::TYPE_CNAME
-                || $fields['type'] === self::TYPE_PTR;
-            $target = $namesTarget
-                ? self::readName(
+            // An MX record's target follows its two-byte preference.
+            $targetOffset = match ($fields['type']) {
+                self::TYPE_NS, self::TYPE_CNAME, self::TYPE_PTR => $dataOffset,
+                self::TYPE_MX => $dataOffset + 2,
+                default => null,
+            };
+            $target = $targetOffset === null
+                ? null
+                : self::readName(
                     packet: $packet,
-                    offset: $dataOffset,
-                )[0] ?? null
-                : null;
+                    offset: $targetOffset,
+                )[0] ?? null;
             $records[] = new DnsRecord(
                 type: $fields['type'],
                 owner: $read[0],
                 data: $data,
                 target: $target,
+                ttl: $fields['ttl'],
             );
             $offset = $dataOffset + $fields['length'];
         }
@@ -677,7 +694,8 @@ final class ZanDns
             }
             $encoded .= chr(codepoint: $length) . $label;
         }
-        return $encoded . "\0";
+        $encoded .= "\0";
+        return strlen(string: $encoded) > self::MOST_NAME_BYTES ? null : $encoded;
     }
 
     /**
@@ -692,6 +710,8 @@ final class ZanDns
         $labels = [];
         $after = null;
         $size = strlen(string: $packet);
+        // The name's bytes written out in full, its final zero included.
+        $bytes = 1;
         for ($jumps = 0; $jumps <= self::MOST_NAME_JUMPS;) {
             if ($offset >= $size) {
                 return null;
@@ -729,7 +749,8 @@ final class ZanDns
                 offset: $offset + 1,
                 length: $length,
             );
-            if (strlen(string: $label) !== $length) {
+            $bytes += $length + 1;
+            if (strlen(string: $label) !== $length || $bytes > self::MOST_NAME_BYTES) {
                 return null;
             }
             $labels[] = $label;
@@ -738,40 +759,50 @@ final class ZanDns
         return null;
     }
 
-    /** Resolves A and AAAA records for `$hostname` without caching. */
-    public function addresses(string $hostname): DnsAddresses
+    /**
+     * Resolves A and AAAA records for `$hostname` before `$answerBy` (Unix
+     * seconds from microtime(true)), without caching. Each question takes at
+     * most half of the time then left, so a domain that drops one of them
+     * leaves the other its answer, and the connection the caller makes next
+     * always keeps time of its own. A question
+     * that runs out is left out when the other was answered.
+     */
+    public function addresses(string $hostname, float $answerBy): DnsAddresses
     {
-        $records = @dns_get_record(
-            hostname: $hostname,
-            type: DNS_A | DNS_AAAA,
-        );
-        if ($records === false) {
-            return DnsAddresses::failed(failure: 'DNS lookup failed.');
-        }
+        $name = rtrim(string: strtolower(string: $hostname), characters: '.');
         $addresses = [];
         $ttl = self::LONGEST_ADDRESS_SECONDS;
-        foreach ($records as $record) {
-            $type = $record['type'] ?? null;
-            $address = match ($type) {
-                'A' => $record['ip'] ?? null,
-                'AAAA' => $record['ipv6'] ?? null,
-                default => null,
-            };
-            if (!is_string(value: $address)) {
+        $unanswered = false;
+        foreach ([4 => self::TYPE_A, 6 => self::TYPE_AAAA] as $family => $type) {
+            $now = microtime(as_float: true);
+            $records = self::askResolver(
+                name: $name,
+                type: $type,
+                answerBy: $now + (($answerBy - $now) / 2),
+            );
+            if ($records === null) {
+                $unanswered = true;
                 continue;
             }
-            $addresses[] = new DnsAddress(
-                address: $address,
-                family: $type === 'A' ? 4 : 6,
-            );
-            $recordTtl = $record['ttl'] ?? null;
-            if (is_int(value: $recordTtl) && $recordTtl >= 0) {
-                $ttl = min($ttl, $recordTtl);
+            foreach ($records as $record) {
+                if (
+                    $record->type !== $type
+                    || strlen(string: $record->data) !== ($family === 4 ? 4 : 16)
+                ) {
+                    continue;
+                }
+                $addresses[] = new DnsAddress(
+                    address: (string)inet_ntop(ip: $record->data),
+                    family: $family,
+                );
+                $ttl = min($ttl, $record->ttl);
             }
         }
         if ($addresses === []) {
             return DnsAddresses::failed(
-                failure: 'DNS lookup returned no A or AAAA records.',
+                failure: $unanswered
+                    ? 'DNS lookup failed.'
+                    : 'DNS lookup returned no A or AAAA records.',
             );
         }
         return DnsAddresses::found(addresses: $addresses, ttl: $ttl);
@@ -782,22 +813,22 @@ final class ZanDns
      * packed 4- or 16-byte IP address without caching. Queries system
      * resolvers directly with a hard `$answerBy` deadline (avoiding long
      * libc retry timeouts). Confirm reverse names with a forward lookup via
-     * resolvedAddressBytes() before trusting them. Returns null on timeout,
+     * packedAddresses() before trusting them. Returns null on timeout,
      * error, or invalid address length.
      *
      * @return list<string>|null
      */
-    public function pointerNames(string $address, float $answerBy): ?array
+    public function pointerNames(string $packedAddress, float $answerBy): ?array
     {
-        $length = strlen(string: $address);
+        $length = strlen(string: $packedAddress);
         if ($length === 4) {
             $labels = [];
             for ($index = 3; $index >= 0; $index--) {
-                $labels[] = (string)ord(character: $address[$index]);
+                $labels[] = (string)ord(character: $packedAddress[$index]);
             }
             $zone = implode(separator: '.', array: $labels) . '.in-addr.arpa';
         } elseif ($length === 16) {
-            $nibbles = strrev(string: bin2hex(string: $address));
+            $nibbles = strrev(string: bin2hex(string: $packedAddress));
             $zone = implode(separator: '.', array: str_split(string: $nibbles)) . '.ip6.arpa';
         } else {
             return null;
@@ -824,19 +855,19 @@ final class ZanDns
     }
 
     /**
-     * Looks up raw packed IP addresses for one family (`$addressBytes` = 4 for
+     * Looks up raw packed IP addresses for one family (`$addressLength` = 4 for
      * A, 16 for AAAA) via system resolvers before `$answerBy`. Querying only
      * the needed family avoids wasting deadline time or confusing the other
      * family's records. Returns null on timeout or invalid length.
      *
      * @return list<string>|null
      */
-    public function resolvedAddressBytes(
+    public function packedAddresses(
         string $hostname,
-        int $addressBytes,
+        int $addressLength,
         float $answerBy,
     ): ?array {
-        $type = match ($addressBytes) {
+        $type = match ($addressLength) {
             4 => self::TYPE_A,
             16 => self::TYPE_AAAA,
             default => null,
@@ -856,7 +887,7 @@ final class ZanDns
         foreach ($records as $record) {
             if (
                 $record->type === $type
-                && strlen(string: $record->data) === $addressBytes
+                && strlen(string: $record->data) === $addressLength
             ) {
                 $addresses[] = $record->data;
             }
@@ -868,7 +899,8 @@ final class ZanDns
      * Queries the system's recursive resolvers in order before `$answerBy`,
      * dividing remaining time evenly across remaining resolvers so one down
      * resolver does not starve the rest. Unresponsive resolvers are moved to
-     * the back for the rest of this worker's lifetime.
+     * the back for the rest of this worker's lifetime. A name that cannot be
+     * asked, and a resolver there is no time left for, moves nothing.
      *
      * @return list<DnsRecord>|null
      */
@@ -877,14 +909,21 @@ final class ZanDns
         int $type,
         float $answerBy,
     ): ?array {
+        if (self::encodedName(name: $name) === null) {
+            return null;
+        }
         $resolvers = self::resolverAddresses();
         $left = count(value: $resolvers);
         foreach ($resolvers as $resolver) {
+            $seconds = ($answerBy - microtime(as_float: true)) / $left;
+            if ($seconds <= 0) {
+                break;
+            }
             $records = self::ask(
                 serverAddress: $resolver,
                 name: $name,
                 type: $type,
-                seconds: ($answerBy - microtime(as_float: true)) / $left,
+                seconds: $seconds,
                 recursionDesired: true,
             );
             if ($records !== null) {
@@ -945,10 +984,12 @@ final class ZanDns
     }
 
     /**
-     * Checks whether `$domain` accepts mail based on its MX records. Domains
-     * with no MX records or only a null MX record return REFUSES.
+     * Checks whether `$domain` accepts mail. A domain with MX records is judged
+     * by them alone, and only a null MX (RFC 7505) returns REFUSES. A domain
+     * without any takes mail at its own address (RFC 5321 section 5.1), so it
+     * returns REFUSES only when it has no A and no AAAA record either.
      */
-    public function mail(string $domain): MailAcceptance
+    public function mailAcceptance(string $domain): MailAcceptance
     {
         $name = rtrim(string: strtolower(string: $domain), characters: '.');
         $cacheKey = self::MAIL_CACHE_PREFIX . hash(algo: 'sha256', data: $name);
@@ -960,35 +1001,67 @@ final class ZanDns
                 return $cachedAcceptance;
             }
         }
-        $records = $name === ''
-            ? false
-            : @dns_get_record(
-                hostname: $name,
-                type: DNS_MX,
-            );
+        $answerBy = microtime(as_float: true) + self::MAIL_ANSWER_SECONDS;
+        $records = self::recordsOfType(name: $name, type: self::TYPE_MX, answerBy: $answerBy);
+        // RFC 5321 section 5.1: without any MX record, the name's own address
+        // takes the mail. One address is enough, so AAAA is asked only when
+        // there is no A.
+        if ($records === []) {
+            $records = self::recordsOfType(name: $name, type: self::TYPE_A, answerBy: $answerBy);
+        }
+        if ($records === []) {
+            $records = self::recordsOfType(name: $name, type: self::TYPE_AAAA, answerBy: $answerBy);
+        }
         $acceptance = MailAcceptance::UNKNOWN;
         $ttl = self::FAILED_MAIL_SECONDS;
-        if ($records !== false) {
+        if ($records !== null) {
             $acceptance = MailAcceptance::REFUSES;
-            $ttl = self::LONGEST_MAIL_SECONDS;
+            // With no record at all, the domain's DNS may only just be going
+            // up, so that refusal is asked again soon.
+            $ttl = $records === [] ? self::SHORTEST_MAIL_SECONDS : self::LONGEST_MAIL_SECONDS;
             foreach ($records as $record) {
-                $target = $record['target'] ?? null;
+                // An address takes mail; so does an MX that names a server, which the null MX does not.
                 if (
-                    is_string(value: $target)
-                    && rtrim(string: $target, characters: '.') !== ''
+                    $record->type !== self::TYPE_MX
+                    || (
+                        $record->target !== null
+                        && $record->target !== ''
+                    )
                 ) {
                     $acceptance = MailAcceptance::ACCEPTS;
                 }
-                $recordTtl = $record['ttl'] ?? null;
-                if (is_int(value: $recordTtl)) {
-                    $ttl = min(
-                        $ttl,
-                        max(self::SHORTEST_MAIL_SECONDS, $recordTtl),
-                    );
-                }
+                $ttl = min(
+                    $ttl,
+                    max(self::SHORTEST_MAIL_SECONDS, $record->ttl),
+                );
             }
         }
         $this->cache->set(key: $cacheKey, value: $acceptance->value, ttl: $ttl);
         return $acceptance;
+    }
+
+    /**
+     * The answer's records of `$type`, from the system resolvers before
+     * `$answerBy`; null when none answered. Whatever their owner: a CNAME in
+     * front is answered with the target's records.
+     *
+     * @return list<DnsRecord>|null
+     */
+    private static function recordsOfType(
+        string $name,
+        int $type,
+        float $answerBy,
+    ): ?array {
+        $records = self::askResolver(name: $name, type: $type, answerBy: $answerBy);
+        if ($records === null) {
+            return null;
+        }
+        $ofType = [];
+        foreach ($records as $record) {
+            if ($record->type === $type) {
+                $ofType[] = $record;
+            }
+        }
+        return $ofType;
     }
 }
